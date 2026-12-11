@@ -26,6 +26,7 @@ from rescueflow.stockout import calculate_stockout_risk
 from rescueflow.holiday import apply_holiday_and_promotion_scenario, DEFAULT_REGIONAL_HOLIDAYS
 from rescueflow.warehouse import add_warehouse_stock, filter_warehouse_catalog
 from rescueflow.anomaly import detect_demand_anomalies
+from rescueflow.leadtime import evaluate_lead_time_scenarios
 
 st.set_page_config(page_title="RescueFlow AI | Decision Intelligence", page_icon="🌱",
                    layout="wide", initial_sidebar_state="expanded")
@@ -141,6 +142,7 @@ try:
     summary = impact_summary(decisions, budget)
     stockout_risk_df = calculate_stockout_risk(catalog, forecasts.forecasts)
     anomaly_df = detect_demand_anomalies(history)
+    lead_time_df = evaluate_lead_time_scenarios(catalog, forecasts.forecasts, budget, safety_days)
 except Exception as exc:
     st.error(f"Forecast or decision engine failed: {exc}")
     st.stop()
@@ -161,7 +163,7 @@ for col, label, value, help_text in zip(kpis,
 
 st.caption("Demand and purchase planning totals cover 7 days; the forecast chart spans the selected 7–14 days. Currency values are illustrative USD equivalents, not live market prices.")
 
-t1, t2, t3, t4, t5, t6, t7 = st.tabs(["📈 Demand Intelligence", "🧭 Replenishment", "⚠️ Stockout Risk", "🥬 Food Rescue",
+t1, t2, t3, t4, t5, t6, t7, t8 = st.tabs(["📈 Demand Intelligence", "🧭 Replenishment", "⏱️ Lead Time Scenarios", "⚠️ Stockout Risk", "🥬 Food Rescue",
                                      "🔍 Demand Anomalies", "🧪 Model Quality", "📚 Data & Methodology"])
 
 with t1:
@@ -221,6 +223,31 @@ with t2:
     st.info("Supplier pack sizes and minimum order quantities are enforced as integer multiples. Unspent budget reflects hard budget constraints.")
 
 with t3:
+    st.subheader("Supplier Lead Time Uncertainty Scenarios")
+    st.caption("Model bounded lead-time variation (Optimistic, Expected, Pessimistic, Severe Delay) and compare recommended order sizes across scenarios.")
+
+    sku_options = catalog.set_index("sku")["product"].to_dict()
+    selected_lt_sku = st.selectbox("Select SKU for Lead Time Scenario Comparison", list(sku_options), format_func=lambda x: f"{sku_options[x]}  ·  {x}")
+
+    sku_lt_data = lead_time_df[lead_time_df.sku == selected_lt_sku]
+    fig_lt = px.bar(sku_lt_data, x="scenario", y="order_units", color="scenario",
+                    labels={"scenario": "Lead Time Scenario", "order_units": "Suggested Order Units"},
+                    color_discrete_sequence=["#76c9a8", "#7ca3e7", "#d5aa77", "#df8997"])
+    fig_lt.update_layout(height=350, template="plotly_dark", showlegend=False,
+                         margin=dict(l=0, r=0, t=15, b=0),
+                         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
+    st.plotly_chart(fig_lt, use_container_width=True)
+
+    st.markdown("### Scenario Comparison Table")
+    lt_table_view = sku_lt_data[["scenario", "product", "category", "lead_days", "order_units", "order_cost", "shortage_risk_units"]].copy()
+    lt_table_view.columns = ["Scenario", "Product", "Category", "Lead Days", "Order Units", "Est. Spend ($)", "Lead Shortage"]
+    st.dataframe(lt_table_view, hide_index=True, use_container_width=True, column_config={
+        "Est. Spend ($)": st.column_config.NumberColumn(format="$%.2f"),
+        "Lead Shortage": st.column_config.NumberColumn(format="%.1f")
+    })
+    st.markdown('<div class="note"><strong>Lead Time Uncertainty Interpretation:</strong> Unbounded supply chains experience shipping delays, port congestion, or regional transit disruptions. Comparing optimistic (-1 day), expected (baseline), pessimistic (+2 days), and severe delay (+4 days) scenarios reveals inventory fragility and helps determine robust safety buffers against unexpected replenishment bottlenecks.</div>', unsafe_allow_html=True)
+
+with t4:
     st.subheader("Stockout Risk Scoring & Priority Badges")
     st.caption("Calibrated proxy risk score estimating stockout probability before supplier lead-time replenishment arrives.")
     risk_view = stockout_risk_df[["product", "category", "stock_units", "lead_days", "daily_demand", "lead_time_demand", "stockout_probability", "risk_badge"]].copy()
@@ -232,7 +259,7 @@ with t3:
     })
     st.markdown('<div class="note"><strong>Probability Disclaimer & Interpretation:</strong> Stockout probabilities are calibrated heuristic proxy scores comparing current stock levels against expected lead-time demand. High Risk (>= 75%) indicates stock is likely to deplete before replenishment; Moderate Risk (40-74%) indicates tight margins; Secure (< 40%) indicates adequate buffer. Probabilities assume stationary demand and must not be used as guaranteed operational failure rates without physical warehouse auditing.</div>', unsafe_allow_html=True)
 
-with t4:
+with t5:
     st.subheader("Potential food rescue opportunities")
     st.caption("Donation screening only: inventory above expected demand before shelf-life expiry plus a safety buffer.")
     donation = decisions[decisions.donation_units > 0][["product", "category", "donation_units", "donation_kg", "avoided_co2_kg_proxy"]]
@@ -249,7 +276,7 @@ with t4:
     st.metric("Potential carbon impact (illustrative factor only)", f"{summary['proxy_co2_kg']:.1f} kg CO₂e")
     st.warning("Never donate solely based on this estimate. Inspect expiry dates, food handling, allergen labeling, beneficiary demand, transport, and local food-safety law.")
 
-with t5:
+with t6:
     st.subheader("Historical Demand Anomaly Detection")
     st.caption("Rolling historical baseline anomaly detection identifying unexpected sales surges or drops per SKU using robust moving z-scores.")
     anomalies_filtered = anomaly_df[anomaly_df.sku.isin(catalog.sku)].copy()
@@ -261,7 +288,7 @@ with t5:
     })
     st.markdown('<div class="note"><strong>False-Positive Guidance & Interpretation:</strong> Anomalies flag historical values deviating significantly from the 14-day trailing moving average (Z >= 2.5). Common false positives include promotional events, regional holidays, sudden bulk wholesale purchases, or data entry corrections. Always cross-verify flags with local store managers and promotion logs before treating anomalies as supply chain failures.</div>', unsafe_allow_html=True)
 
-with t6:
+with t7:
     st.subheader("Rolling 1-day MAE vs True 7/14-Day Horizon Backtest")
     a, b, c = st.columns(3)
     a.metric("Rolling 1-day MAE", f"{forecasts.metrics.mae.mean():.2f} units")
@@ -285,19 +312,6 @@ with t6:
     st.plotly_chart(imp_fig, use_container_width=True)
     st.markdown('<div class="note"><strong>Multi-Horizon Backtesting Interpretation & Limits:</strong> True 7- and 14-day horizon evaluations simulate historical cutoffs where multi-day forecasts are rolled out autoregressively using past predictions as lags. Error increases over longer horizons due to compounded error propagation. These evaluations assume stationary demand distributions and should be used alongside rolling 1-day MAE for comprehensive error tracking.</div>', unsafe_allow_html=True)
 
-with t7:
+with t8:
     st.subheader("Reproducible inputs and honest limitations")
-    st.markdown("""**Multi-Warehouse Stock View:** Inventory can be filtered across specific fulfillment warehouses (Central Warehouse, North Hub, South Hub) or viewed in aggregate. Single-warehouse CSV uploads are fully supported via backward-compatible fallback.\n\n**Supplier Pack Sizing & Minimum Orders:** Replenishment decisions incorporate supplier pack multiples (`pack_size`) and minimum order quantities (`min_order_qty`) subject to the hard budget cap. Orders are rounded up to integer pack sizes when positive, ensuring practical procurement feasibility while respecting budget limits.\n\n**Source provenance:** Demo data generated deterministically; no genuine shop sales, donor inventory, or measured emissions are supplied. The optional Open-Meteo API is available for non-commercial demonstration only and requires attribution.\n\n**Stockout Risk Scoring:** Stockout risk is computed as a calibrated sigmoid proxy score measuring the likelihood that lead-time demand will exceed on-hand inventory. Priority badges (High Risk, Moderate Risk, Secure) provide visual triage but require physical inventory verification.\n\n**Regional Holiday & Promotion Scenarios:** Holiday scenarios apply deterministic multipliers to simulate surge demand during regional cultural and national events (e.g., New Year, May Day). These are illustrative scenario toggles, not guaranteed macroeconomic forecasts; actual consumer response varies.\n\n**Demand Anomaly Detection:** Uses historic rolling signals (14-day moving window) to compute z-scores without relying on external APIs. Interpretable flags guide human operators on false positives (promotions, data glitches, holidays).\n\n**Prediction intervals & Decision boundaries:** Empirical quantile bands estimate lower and upper demand ranges from holdout validation residuals, scaled across multi-day horizons. Because future supply chains involve shifting patterns, external validation is mandatory before relying on bands for safety buffer sizing. Carbon impacts are illustrative static factors, not verified life-cycle assessments.\n\n**Before real deployment:** Validate customer data, item-level expiry lots, supply constraints, actual lead times, availability of donations, real costs, privacy, bias, and food-safety requirements.\n\n**Minimum CSV schema:** Demand: `date,sku,units_sold,temperature_c,precip_mm,promotion`. Inventory: `sku,product,category,shelf_life_days,unit_cost,unit_price,lead_days,stock_units,co2_kg_per_unit,kg_per_unit,pack_size,min_order_qty` (optional `warehouse`). Requires 80+ consecutive daily rows per SKU and identical SKU sets.""")
-    d1, d2 = st.columns(2)
-    with d1:
-        st.download_button("Download example demand CSV", get_demo(today)[0].to_csv(index=False),
-                           "example_demand.csv", "text/csv")
-    with d2:
-        st.download_button("Download example inventory CSV", get_demo(today)[1].to_csv(index=False),
-                           "example_inventory.csv", "text/csv")
-    st.caption(
-        "Weather attribution: https://open-meteo.com/ — Open-Meteo weather data, CC BY 4.0."
-    )
-
-st.markdown("---")
-st.caption("RescueFlow AI · Demonstration / research prototype · All operational decisions require human review")
+    st.markdown("""**Multi-Warehouse Stock View:** Inventory can be filtered across specific fulfillment warehouses (Central Warehouse, North Hub, South Hub) or viewed in aggregate. Single-warehouse CSV uploads are fully supported via backward-compatible fallback.\n\n**Supplier Pack Sizing & Minimum Orders:** Replenishment decisions incorporate supplier pack multiples (`pack_size`) and minimum order quantities (`min_order_qty`) subject to the hard budget cap. Orders are rounded up to integer pack sizes when positive, ensuring practical procurement feasibility while respecting budget limits.\n\n**Supplier Lead Time Uncertainty Scenarios:** Models bounded lead-time variation across Optimistic (-1 day), Expected (baseline), Pessimistic (+2 days), and Severe Delay (+4 days) scenarios. Compares recommended order quantities and procurement spend to highlight structural supply chain fragility.\n\n**Source provenance:** Demo data generated deterministically; no genuine shop sales, donor inventory, or measured emissions are supplied. The optional Open-Meteo API is available for non-commercial demonstration only and requires attribution.\n\n**Stockout Risk Scoring:** Stockout risk is computed as a calibrated sigmoid proxy score measuring the likelihood that lead-time demand will exceed on-hand""")

@@ -6,5 +6,6 @@
   "supplier-pack-sizing",
   "multi-location-stock",
   "expiry-lot-priorities",
-  "demand-anomaly-monitor"
+  "demand-anomaly-monitor",
+  "lead-time-uncertainty"
 ]
