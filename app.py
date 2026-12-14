@@ -27,6 +27,7 @@ from rescueflow.holiday import apply_holiday_and_promotion_scenario, DEFAULT_REG
 from rescueflow.warehouse import add_warehouse_stock, filter_warehouse_catalog
 from rescueflow.anomaly import detect_demand_anomalies
 from rescueflow.leadtime import evaluate_lead_time_scenarios
+from rescueflow.scenario import compare_scenarios
 
 st.set_page_config(page_title="RescueFlow AI | Decision Intelligence", page_icon="🌱",
                    layout="wide", initial_sidebar_state="expanded")
@@ -163,8 +164,8 @@ for col, label, value, help_text in zip(kpis,
 
 st.caption("Demand and purchase planning totals cover 7 days; the forecast chart spans the selected 7–14 days. Currency values are illustrative USD equivalents, not live market prices.")
 
-t1, t2, t3, t4, t5, t6, t7, t8 = st.tabs(["📈 Demand Intelligence", "🧭 Replenishment", "⏱️ Lead Time Scenarios", "⚠️ Stockout Risk", "🥬 Food Rescue",
-                                     "🔍 Demand Anomalies", "🧪 Model Quality", "📚 Data & Methodology"])
+t1, t2, t3, t4, t5, t6, t7, t8, t9 = st.tabs(["📈 Demand Intelligence", "🧭 Replenishment", "⚖️ Scenario Compare", "⏱️ Lead Time Scenarios", "⚠️ Stockout Risk", "🥬 Food Rescue",
+                                         "🔍 Demand Anomalies", "🧪 Model Quality", "📚 Data & Methodology"])
 
 with t1:
     left, right = st.columns([1.85, 1])
@@ -223,6 +224,83 @@ with t2:
     st.info("Supplier pack sizes and minimum order quantities are enforced as integer multiples. Unspent budget reflects hard budget constraints.")
 
 with t3:
+    st.subheader("Side-by-Side Planning Scenario Comparison")
+    st.caption("Compare Scenario A (baseline settings) against Scenario B (custom budget, safety stock, and weather shift) side by side to evaluate differences in units, cost, and downside risks.")
+
+    scen_col1, scen_col2 = st.columns(2)
+    with scen_col1:
+        st.markdown("### Scenario A (Baseline)")
+        a_budget = st.slider("Scenario A Budget ($)", 100, 3500, int(budget), step=50, key="a_bud")
+        a_safety = st.slider("Scenario A Safety Stock (days)", 0.0, 5.0, float(safety_days), step=0.5, key="a_saf")
+    with scen_col2:
+        st.markdown("### Scenario B (Alternative)")
+        b_budget = st.slider("Scenario B Budget ($)", 100, 3500, int(budget * 1.25), step=50, key="b_bud")
+        b_safety = st.slider("Scenario B Safety Stock (days)", 0.0, 5.0, float(min(5.0, safety_days + 1.0)), step=0.5, key="b_saf")
+
+    try:
+        comp_res = compare_scenarios(
+            catalog, forecasts.forecasts,
+            {"budget": a_budget, "safety_days": a_safety, "horizon_days": 7},
+            {"budget": b_budget, "safety_days": b_safety, "horizon_days": 7}
+        )
+    except Exception as exc:
+        st.error(f"Scenario comparison failed: {exc}")
+        st.stop()
+
+    sa = comp_res["summary_a"]
+    sb = comp_res["summary_b"]
+
+    col_comp1, col_comp2, col_comp3 = st.columns(3)
+    col_comp1.metric("Suggested Units Delta (B - A)", f"{sb['order_units'] - sa['order_units']:,} units",
+                     delta=f"{sb['order_units'] - sa['order_units']:,} units")
+    col_comp2.metric(
+        "Order Spend Delta (B - A)",
+        f"${sb['order_spend']:,.2f} vs ${sa['order_spend']:,.2f}",
+        delta=f"${comp_res['diff_spend']:,.2f}"
+    )
+    col_comp3.metric(
+        "Rescue Potential Delta (B - A)",
+        f"{sb['donation_kg']:.1f} kg vs {sa['donation_kg']:.1f} kg",
+        delta=f"{comp_res['diff_donation']:.1f} kg"
+    )
+
+    st.markdown("### Detailed Scenario Summary Table")
+    comparison_table = pd.DataFrame([
+        {
+            "Metric": "Total Forecast Demand (7d)",
+            "Scenario A": f"{sa['total_forecast_units']:,} units",
+            "Scenario B": f"{sb['total_forecast_units']:,} units"
+        },
+        {
+            "Metric": "Suggested Order Units",
+            "Scenario A": f"{sa['order_units']:,} units",
+            "Scenario B": f"{sb['order_units']:,} units"
+        },
+        {
+            "Metric": "Total Order Spend",
+            "Scenario A": f"${sa['order_spend']:,.2f}",
+            "Scenario B": f"${sb['order_spend']:,.2f}"
+        },
+        {
+            "Metric": "Budget Remaining",
+            "Scenario A": f"${sa['budget_remaining']:,.2f}",
+            "Scenario B": f"${sb['budget_remaining']:,.2f}"
+        },
+        {
+            "Metric": "Food Rescue / Donation Potential",
+            "Scenario A": f"{sa['donation_kg']:.1f} kg",
+            "Scenario B": f"{sb['donation_kg']:.1f} kg"
+        },
+        {
+            "Metric": "Illustrative Carbon Proxy",
+            "Scenario A": f"{sa['proxy_co2_kg']:.1f} kg CO₂e",
+            "Scenario B": f"{sb['proxy_co2_kg']:.1f} kg CO₂e"
+        }
+    ])
+    st.dataframe(comparison_table, hide_index=True, use_container_width=True)
+    st.markdown('<div class="note"><strong>Scenario Comparison Interpretation & Downside Risks:</strong> Comparing planning scenarios helps supply chain managers evaluate the financial and operational trade-offs of higher buffer stocks versus tighter capital expenditure constraints. Increasing safety stock or budget mitigates stockout risks during demand surges but may reduce short-term surplus rescue opportunities or tie up capital.</div>', unsafe_allow_html=True)
+
+with t4:
     st.subheader("Supplier Lead Time Uncertainty Scenarios")
     st.caption("Model bounded lead-time variation (Optimistic, Expected, Pessimistic, Severe Delay) and compare recommended order sizes across scenarios.")
 
@@ -247,7 +325,7 @@ with t3:
     })
     st.markdown('<div class="note"><strong>Lead Time Uncertainty Interpretation:</strong> Unbounded supply chains experience shipping delays, port congestion, or regional transit disruptions. Comparing optimistic (-1 day), expected (baseline), pessimistic (+2 days), and severe delay (+4 days) scenarios reveals inventory fragility and helps determine robust safety buffers against unexpected replenishment bottlenecks.</div>', unsafe_allow_html=True)
 
-with t4:
+with t5:
     st.subheader("Stockout Risk Scoring & Priority Badges")
     st.caption("Calibrated proxy risk score estimating stockout probability before supplier lead-time replenishment arrives.")
     risk_view = stockout_risk_df[["product", "category", "stock_units", "lead_days", "daily_demand", "lead_time_demand", "stockout_probability", "risk_badge"]].copy()
@@ -259,7 +337,7 @@ with t4:
     })
     st.markdown('<div class="note"><strong>Probability Disclaimer & Interpretation:</strong> Stockout probabilities are calibrated heuristic proxy scores comparing current stock levels against expected lead-time demand. High Risk (>= 75%) indicates stock is likely to deplete before replenishment; Moderate Risk (40-74%) indicates tight margins; Secure (< 40%) indicates adequate buffer. Probabilities assume stationary demand and must not be used as guaranteed operational failure rates without physical warehouse auditing.</div>', unsafe_allow_html=True)
 
-with t5:
+with t6:
     st.subheader("Potential food rescue opportunities")
     st.caption("Donation screening only: inventory above expected demand before shelf-life expiry plus a safety buffer.")
     donation = decisions[decisions.donation_units > 0][["product", "category", "donation_units", "donation_kg", "avoided_co2_kg_proxy"]]
@@ -276,7 +354,7 @@ with t5:
     st.metric("Potential carbon impact (illustrative factor only)", f"{summary['proxy_co2_kg']:.1f} kg CO₂e")
     st.warning("Never donate solely based on this estimate. Inspect expiry dates, food handling, allergen labeling, beneficiary demand, transport, and local food-safety law.")
 
-with t6:
+with t7:
     st.subheader("Historical Demand Anomaly Detection")
     st.caption("Rolling historical baseline anomaly detection identifying unexpected sales surges or drops per SKU using robust moving z-scores.")
     anomalies_filtered = anomaly_df[anomaly_df.sku.isin(catalog.sku)].copy()
@@ -288,7 +366,7 @@ with t6:
     })
     st.markdown('<div class="note"><strong>False-Positive Guidance & Interpretation:</strong> Anomalies flag historical values deviating significantly from the 14-day trailing moving average (Z >= 2.5). Common false positives include promotional events, regional holidays, sudden bulk wholesale purchases, or data entry corrections. Always cross-verify flags with local store managers and promotion logs before treating anomalies as supply chain failures.</div>', unsafe_allow_html=True)
 
-with t7:
+with t8:
     st.subheader("Rolling 1-day MAE vs True 7/14-Day Horizon Backtest")
     a, b, c = st.columns(3)
     a.metric("Rolling 1-day MAE", f"{forecasts.metrics.mae.mean():.2f} units")
@@ -312,6 +390,6 @@ with t7:
     st.plotly_chart(imp_fig, use_container_width=True)
     st.markdown('<div class="note"><strong>Multi-Horizon Backtesting Interpretation & Limits:</strong> True 7- and 14-day horizon evaluations simulate historical cutoffs where multi-day forecasts are rolled out autoregressively using past predictions as lags. Error increases over longer horizons due to compounded error propagation. These evaluations assume stationary demand distributions and should be used alongside rolling 1-day MAE for comprehensive error tracking.</div>', unsafe_allow_html=True)
 
-with t8:
+with t9:
     st.subheader("Reproducible inputs and honest limitations")
-    st.markdown("""**Multi-Warehouse Stock View:** Inventory can be filtered across specific fulfillment warehouses (Central Warehouse, North Hub, South Hub) or viewed in aggregate. Single-warehouse CSV uploads are fully supported via backward-compatible fallback.\n\n**Supplier Pack Sizing & Minimum Orders:** Replenishment decisions incorporate supplier pack multiples (`pack_size`) and minimum order quantities (`min_order_qty`) subject to the hard budget cap. Orders are rounded up to integer pack sizes when positive, ensuring practical procurement feasibility while respecting budget limits.\n\n**Supplier Lead Time Uncertainty Scenarios:** Models bounded lead-time variation across Optimistic (-1 day), Expected (baseline), Pessimistic (+2 days), and Severe Delay (+4 days) scenarios. Compares recommended order quantities and procurement spend to highlight structural supply chain fragility.\n\n**Source provenance:** Demo data generated deterministically; no genuine shop sales, donor inventory, or measured emissions are supplied. The optional Open-Meteo API is available for non-commercial demonstration only and requires attribution.\n\n**Stockout Risk Scoring:** Stockout risk is computed as a calibrated sigmoid proxy score measuring the likelihood that lead-time demand will exceed on-hand""")
+    st.markdown("""**Side-by-Side Planning Scenarios:** Compare two distinct planning parameter sets (budget, safety stock) side by side to evaluate differences in units, cost, and downside risks.\n\n**Multi-Warehouse Stock View:** Inventory can be filtered across specific fulfillment warehouses (Central Warehouse, North Hub, South Hub) or viewed in aggregate. Single-warehouse CSV uploads are fully supported via backward-compatible fallback.\n\n**Supplier Pack Sizing & Minimum Orders:** Replenishment decisions incorporate supplier pack multiples (`pack_size`) and minimum order quantities (`min_order_qty`) subject to the hard budget cap. Orders are rounded up to integer pack sizes when positive, ensuring practical procurement feasibility while respecting budget limits.\n\n**Supplier Lead Time Uncertainty Scenarios:** Models bounded lead-time variation across Optimistic (-1 day), Expected (baseline), Pessimistic (+2 days), and Severe Delay (+4 days) scenarios. Compares recommended order quantities and procurement spend to highlight structural supply chain fragility.\n\n**Source provenance:** Demo data generated deterministically; no genuine shop sales, donor inventory, or measured emissions are supplied. The optional Open-Meteo API is available for non-commercial demonstration only and requires attribution.\n\n**Stockout Risk Scoring:** Stockout risk is computed as a calibrated sigmoid proxy score measuring the likelihood that lead-time demand will exceed on-hand""")
