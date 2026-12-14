@@ -7,5 +7,6 @@
   "multi-location-stock",
   "expiry-lot-priorities",
   "demand-anomaly-monitor",
-  "lead-time-uncertainty"
+  "lead-time-uncertainty",
+  "scenario-compare"
 ]
