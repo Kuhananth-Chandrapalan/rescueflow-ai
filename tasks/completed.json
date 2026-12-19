@@ -8,5 +8,6 @@
   "expiry-lot-priorities",
   "demand-anomaly-monitor",
   "lead-time-uncertainty",
-  "scenario-compare"
+  "scenario-compare",
+  "reorder-explanations"
 ]

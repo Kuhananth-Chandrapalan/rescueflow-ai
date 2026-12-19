@@ -11,7 +11,8 @@ def make_recommendations(catalog: pd.DataFrame, forecast: pd.DataFrame,
     """Rank inventory orders by expected avoided shortage margin per spend.
 
     Supports supplier pack sizes (integer multiples) and minimum order quantities
-    under a hard budget cap.
+    under a hard budget cap, providing detailed human-readable reorder reasoning
+    explaining demand, shelf-life, shortage, and budget constraints.
     """
     if budget < 0 or safety_days < 0 or days < 1:
         raise ValueError("Budget and safety days cannot be negative; days must be >= 1")
@@ -82,11 +83,29 @@ def make_recommendations(catalog: pd.DataFrame, forecast: pd.DataFrame,
                 frame.at[index, "order_units"] = 0
 
     frame["order_cost"] = frame.order_units * frame.unit_cost
-    frame["reason"] = frame.apply(
-        lambda x: (f"Projected {x.daily_prediction:.1f}/day; {x.lead_days}-day lead. "
-                   f"Pack size: {x.pack_size}, MOQ: {x.min_order_qty}. "
-                   + ("Prioritize replenishment." if x.order_units else
-                      "No budgeted order recommended / budget or MOQ constrained.")
-                   + (f" Potential donation: {x.donation_units} units." if x.donation_units else "")),
-        axis=1)
+
+    # Human-readable reorder reasoning explaining demand, shelf-life, shortage, and budget constraints
+    def _build_reason(row) -> str:
+        parts = []
+        parts.append(f"Demand: projected {row.daily_prediction:.1f} units/day (~{row.forecast_7d:.1f} units over 7d).")
+        parts.append(f"Shelf-life: {row.shelf_life_days} days max limit on stock accumulation.")
+        shortage_desc = (f"Shortage risk: lead-time demand is {row.lead_days * row.daily_prediction:.1f} units against {row.on_hand} on hand "
+                         f"(lead shortage: {row.shortage_risk_units:.1f} units).")
+        parts.append(shortage_desc)
+
+        if row.order_units > 0:
+            spend_pct = (row.order_cost / budget * 100.0) if budget > 0 else 0.0
+            parts.append(f"Budget & constraints: recommended order of {row.order_units} units (${row.order_cost:.2f}, pack size {row.pack_size}, MOQ {row.min_order_qty}) fits within available budget.")
+        else:
+            if row.order_needed > 0:
+                parts.append(f"Budget & constraints: order of {row.order_needed} units desired, but suppressed or restricted by remaining budget cap (${remaining:.2f} left) or MOQ ({row.min_order_qty}).")
+            else:
+                parts.append("Budget & constraints: stock is adequate to cover projected lead-time demand and safety buffer; no replenishment order needed.")
+
+        if row.donation_units > 0:
+            parts.append(f"Surge / Rescue: potential surplus rescue of {row.donation_units} units ({row.donation_kg:.1f} kg).")
+
+        return " ".join(parts)
+
+    frame["reason"] = frame.apply(_build_reason, axis=1)
     return frame

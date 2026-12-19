@@ -52,15 +52,49 @@ def test_invalid_budget_rejected():
 
 def test_pack_sizing_and_moq():
     catalog = inventory_catalog().copy()
-    # Set specific pack size and MOQ for testing
     catalog.loc[catalog.sku == 'BAN-01', 'stock_units'] = 0
     catalog.loc[catalog.sku == 'BAN-01', 'pack_size'] = 12
     catalog.loc[catalog.sku == 'BAN-01', 'min_order_qty'] = 24
     forecast = forecasts(5.0)
     decisions = make_recommendations(catalog, forecast, budget=500.0)
     banana = decisions.loc[decisions.sku == 'BAN-01'].iloc[0]
-    # Order units must be a multiple of pack_size (12)
     assert banana.order_units % 12 == 0
-    # Order units must meet MOQ if ordered
     if banana.order_units > 0:
         assert banana.order_units >= 24
+
+
+def test_human_readable_reorder_reasoning_components():
+    catalog = inventory_catalog().copy()
+    catalog.loc[catalog.sku == 'BAN-01', 'stock_units'] = 0
+    forecast = forecasts(5.0)
+    decisions = make_recommendations(catalog, forecast, budget=500.0)
+    banana = decisions.loc[decisions.sku == 'BAN-01'].iloc[0]
+    reason = banana.reason
+    assert "Demand:" in reason
+    assert "Shelf-life:" in reason
+    assert "Shortage risk:" in reason
+    assert "Budget & constraints:" in reason
+
+
+def test_reorder_reasoning_boundary_zero_demand_and_excess_stock():
+    catalog = inventory_catalog().copy()
+    catalog.loc[catalog.sku == 'BAN-01', 'stock_units'] = 2000.0
+    forecast = forecasts(0.0)
+    decisions = make_recommendations(catalog, forecast, budget=500.0)
+    banana = decisions.loc[decisions.sku == 'BAN-01'].iloc[0]
+    reason = banana.reason
+    assert "Demand:" in reason
+    assert "Shelf-life:" in reason
+    assert "Shortage risk:" in reason
+    assert "Surge / Rescue:" in reason
+
+
+def test_reorder_reasoning_boundary_zero_budget_constraint():
+    catalog = inventory_catalog().copy()
+    catalog.loc[catalog.sku == 'BAN-01', 'stock_units'] = 0.0
+    forecast = forecasts(10.0)
+    decisions = make_recommendations(catalog, forecast, budget=0.0)
+    banana = decisions.loc[decisions.sku == 'BAN-01'].iloc[0]
+    reason = banana.reason
+    assert "Budget & constraints:" in reason
+    assert banana.order_units == 0
