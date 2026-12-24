@@ -9,5 +9,6 @@
   "demand-anomaly-monitor",
   "lead-time-uncertainty",
   "scenario-compare",
-  "reorder-explanations"
+  "reorder-explanations",
+  "budget-frontier"
 ]
