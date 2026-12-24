@@ -28,6 +28,7 @@ from rescueflow.warehouse import add_warehouse_stock, filter_warehouse_catalog
 from rescueflow.anomaly import detect_demand_anomalies
 from rescueflow.leadtime import evaluate_lead_time_scenarios
 from rescueflow.scenario import compare_scenarios
+from rescueflow.frontier import evaluate_budget_frontier, verify_monotonic_frontier
 
 st.set_page_config(page_title="RescueFlow AI | Decision Intelligence", page_icon="🌱",
                    layout="wide", initial_sidebar_state="expanded")
@@ -144,6 +145,7 @@ try:
     stockout_risk_df = calculate_stockout_risk(catalog, forecasts.forecasts)
     anomaly_df = detect_demand_anomalies(history)
     lead_time_df = evaluate_lead_time_scenarios(catalog, forecasts.forecasts, budget, safety_days)
+    frontier_df = evaluate_budget_frontier(catalog, forecasts.forecasts, safety_days=safety_days)
 except Exception as exc:
     st.error(f"Forecast or decision engine failed: {exc}")
     st.stop()
@@ -164,7 +166,7 @@ for col, label, value, help_text in zip(kpis,
 
 st.caption("Demand and purchase planning totals cover 7 days; the forecast chart spans the selected 7–14 days. Currency values are illustrative USD equivalents, not live market prices.")
 
-t1, t2, t3, t4, t5, t6, t7, t8, t9 = st.tabs(["📈 Demand Intelligence", "🧭 Replenishment", "⚖️ Scenario Compare", "⏱️ Lead Time Scenarios", "⚠️ Stockout Risk", "🥬 Food Rescue",
+t1, t2, t3, t4, t5, t6, t7, t8, t9, t10 = st.tabs(["📈 Demand Intelligence", "🧭 Replenishment", "⚖️ Scenario Compare", "⏱️ Lead Time Scenarios", "📊 Budget Frontier", "⚠️ Stockout Risk", "🥬 Food Rescue",
                                          "🔍 Demand Anomalies", "🧪 Model Quality", "📚 Data & Methodology"])
 
 with t1:
@@ -305,7 +307,7 @@ with t4:
     st.caption("Model bounded lead-time variation (Optimistic, Expected, Pessimistic, Severe Delay) and compare recommended order sizes across scenarios.")
 
     sku_options = catalog.set_index("sku")["product"].to_dict()
-    selected_lt_sku = st.selectbox("Select SKU for Lead Time Scenario Comparison", list(sku_options), format_func=lambda x: f"{sku_options[x]}  ·  {x}")
+    selected_lt_sku = st.selectbox("Select SKU for Lead Time Scenario Comparison", list(sku_options), format_func=lambda x: f"{sku_options[x]}  ·  {x}", key="lt_sku_sel")
 
     sku_lt_data = lead_time_df[lead_time_df.sku == selected_lt_sku]
     fig_lt = px.bar(sku_lt_data, x="scenario", y="order_units", color="scenario",
@@ -326,6 +328,44 @@ with t4:
     st.markdown('<div class="note"><strong>Lead Time Uncertainty Interpretation:</strong> Unbounded supply chains experience shipping delays, port congestion, or regional transit disruptions. Comparing optimistic (-1 day), expected (baseline), pessimistic (+2 days), and severe delay (+4 days) scenarios reveals inventory fragility and helps determine robust safety buffers against unexpected replenishment bottlenecks.</div>', unsafe_allow_html=True)
 
 with t5:
+    st.subheader("Multi-Budget Sensitivity & Risk-Coverage Frontier")
+    st.caption("Analyze the trade-off between replenishment capital expenditure (budget) and supply chain performance, including lead-time demand coverage proxy, stockout-risk SKUs, and monotonic behavior validation.")
+
+    is_monotonic = verify_monotonic_frontier(frontier_df)
+    if is_monotonic:
+        st.success("✅ Monotonicity verified: Increasing budget monotonically increases or maintains capital deployment and order units without unexpected regression.")
+    else:
+        st.warning("⚠️ Monotonicity warning: Non-monotonic order behavior detected across budget increments due to integer pack sizing or MOQ constraints.")
+
+    f_col1, f_col2 = st.columns(2)
+    with f_col1:
+        fig_cov = px.line(frontier_df, x="budget", y="coverage_proxy_pct", markers=True,
+                          labels={"budget": "Replenishment Budget ($)", "coverage_proxy_pct": "Lead Demand Coverage Proxy (%)_"},
+                          color_discrete_sequence=["#78e2b2"])
+        fig_cov.update_layout(height=370, template="plotly_dark", margin=dict(l=0, r=0, t=15, b=0),
+                              paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+                              yaxis_title="Coverage Proxy (%)")
+        st.plotly_chart(fig_cov, use_container_width=True)
+    with f_col2:
+        fig_risk = px.line(frontier_df, x="budget", y="shortage_skus", markers=True,
+                           labels={"budget": "Replenishment Budget ($)", "shortage_skus": "High-Shortage SKUs"},
+                           color_discrete_sequence=["#df8997"])
+        fig_risk.update_layout(height=370, template="plotly_dark", margin=dict(l=0, r=0, t=15, b=0),
+                               paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+                               yaxis_title="High-Shortage SKUs")
+        st.plotly_chart(fig_risk, use_container_width=True)
+
+    st.markdown("### Budget Frontier Sensitivity Table")
+    frontier_view = frontier_df.copy()
+    frontier_view.columns = ["Budget ($)", "Est. Spend ($)", "Order Units", "Donation (kg)", "High Shortage SKUs", "Coverage Proxy (%)"]
+    st.dataframe(frontier_view, hide_index=True, use_container_width=True, column_config={
+        "Budget ($)": st.column_config.NumberColumn(format="$%.2f"),
+        "Est. Spend ($)": st.column_config.NumberColumn(format="$%.2f"),
+        "Coverage Proxy (%)": st.column_config.NumberColumn(format="%.1f%%")
+    })
+    st.markdown('<div class="note"><strong>Budget Frontier Assumptions & Interpretation:</strong> The budget-to-risk frontier evaluates inventory resilience across varying capital constraints. The coverage proxy measures the proportion of expected lead-time demand satisfied by available stock plus feasible replenishment orders. While higher budgets improve coverage and reduce shortage risks, step-function jumps may occur due to minimum order quantities (MOQ) and supplier pack sizes.</div>', unsafe_allow_html=True)
+
+with t6:
     st.subheader("Stockout Risk Scoring & Priority Badges")
     st.caption("Calibrated proxy risk score estimating stockout probability before supplier lead-time replenishment arrives.")
     risk_view = stockout_risk_df[["product", "category", "stock_units", "lead_days", "daily_demand", "lead_time_demand", "stockout_probability", "risk_badge"]].copy()
@@ -337,7 +377,7 @@ with t5:
     })
     st.markdown('<div class="note"><strong>Probability Disclaimer & Interpretation:</strong> Stockout probabilities are calibrated heuristic proxy scores comparing current stock levels against expected lead-time demand. High Risk (>= 75%) indicates stock is likely to deplete before replenishment; Moderate Risk (40-74%) indicates tight margins; Secure (< 40%) indicates adequate buffer. Probabilities assume stationary demand and must not be used as guaranteed operational failure rates without physical warehouse auditing.</div>', unsafe_allow_html=True)
 
-with t6:
+with t7:
     st.subheader("Potential food rescue opportunities")
     st.caption("Donation screening only: inventory above expected demand before shelf-life expiry plus a safety buffer.")
     donation = decisions[decisions.donation_units > 0][["product", "category", "donation_units", "donation_kg", "avoided_co2_kg_proxy"]]
@@ -354,7 +394,7 @@ with t6:
     st.metric("Potential carbon impact (illustrative factor only)", f"{summary['proxy_co2_kg']:.1f} kg CO₂e")
     st.warning("Never donate solely based on this estimate. Inspect expiry dates, food handling, allergen labeling, beneficiary demand, transport, and local food-safety law.")
 
-with t7:
+with t8:
     st.subheader("Historical Demand Anomaly Detection")
     st.caption("Rolling historical baseline anomaly detection identifying unexpected sales surges or drops per SKU using robust moving z-scores.")
     anomalies_filtered = anomaly_df[anomaly_df.sku.isin(catalog.sku)].copy()
@@ -364,32 +404,39 @@ with t7:
         "expected_demand": st.column_config.NumberColumn(format="%.1f"),
         "z_score": st.column_config.NumberColumn(format="%.2f")
     })
-    st.markdown('<div class="note"><strong>False-Positive Guidance & Interpretation:</strong> Anomalies flag historical values deviating significantly from the 14-day trailing moving average (Z >= 2.5). Common false positives include promotional events, regional holidays, sudden bulk wholesale purchases, or data entry corrections. Always cross-verify flags with local store managers and promotion logs before treating anomalies as supply chain failures.</div>', unsafe_allow_html=True)
-
-with t8:
-    st.subheader("Rolling 1-day MAE vs True 7/14-Day Horizon Backtest")
-    a, b, c = st.columns(3)
-    a.metric("Rolling 1-day MAE", f"{forecasts.metrics.mae.mean():.2f} units")
-    b.metric("7-day Horizon MAE", f"{forecasts.multiday_metrics[forecasts.multiday_metrics.horizon == 7].multiday_mae.mean():.2f} units")
-    c.metric("14-day Horizon MAE", f"{forecasts.multiday_metrics[forecasts.multiday_metrics.horizon == 14].multiday_mae.mean():.2f} units")
-
-    st.markdown("### Detailed Horizon Performance Summary")
-    st.dataframe(forecasts.multiday_metrics, hide_index=True, use_container_width=True,
-                 column_config={"multiday_mae": st.column_config.NumberColumn(format="%.2f")})
-
-    st.markdown("### Rolling 1-Day vs Baseline Holdout Metrics")
-    st.dataframe(forecasts.metrics, hide_index=True, use_container_width=True,
-                 column_config={"mae": st.column_config.NumberColumn(format="%.2f"),
-                                "baseline_mae": st.column_config.NumberColumn(format="%.2f")})
-
-    imp_fig = px.bar(forecasts.feature_importance.sort_values("importance"),
-                     y="feature", x="importance", orientation="h", height=380,
-                     labels={"importance": "Random forest feature importance", "feature": ""})
-    imp_fig.update_layout(template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)",
-                          plot_bgcolor="rgba(0,0,0,0)", margin=dict(l=0, r=0, t=10, b=0))
-    st.plotly_chart(imp_fig, use_container_width=True)
-    st.markdown('<div class="note"><strong>Multi-Horizon Backtesting Interpretation & Limits:</strong> True 7- and 14-day horizon evaluations simulate historical cutoffs where multi-day forecasts are rolled out autoregressively using past predictions as lags. Error increases over longer horizons due to compounded error propagation. These evaluations assume stationary demand distributions and should be used alongside rolling 1-day MAE for comprehensive error tracking.</div>', unsafe_allow_html=True)
+    st.markdown('<div class="note"><strong>False-Positive Guidance & Interpretation:</strong> Historical demand anomalies flag statistical outliers in past sales. These may correspond to unrecorded promotional events, stockouts, data recording errors, or regional holidays. Operators should inspect anomalies before treating them as structural changes in demand.</div>', unsafe_allow_html=True)
 
 with t9:
-    st.subheader("Reproducible inputs and honest limitations")
-    st.markdown("""**Side-by-Side Planning Scenarios:** Compare two distinct planning parameter sets (budget, safety stock) side by side to evaluate differences in units, cost, and downside risks.\n\n**Multi-Warehouse Stock View:** Inventory can be filtered across specific fulfillment warehouses (Central Warehouse, North Hub, South Hub) or viewed in aggregate. Single-warehouse CSV uploads are fully supported via backward-compatible fallback.\n\n**Supplier Pack Sizing & Minimum Orders:** Replenishment decisions incorporate supplier pack multiples (`pack_size`) and minimum order quantities (`min_order_qty`) subject to the hard budget cap. Orders are rounded up to integer pack sizes when positive, ensuring practical procurement feasibility while respecting budget limits.\n\n**Supplier Lead Time Uncertainty Scenarios:** Models bounded lead-time variation across Optimistic (-1 day), Expected (baseline), Pessimistic (+2 days), and Severe Delay (+4 days) scenarios. Compares recommended order quantities and procurement spend to highlight structural supply chain fragility.\n\n**Source provenance:** Demo data generated deterministically; no genuine shop sales, donor inventory, or measured emissions are supplied. The optional Open-Meteo API is available for non-commercial demonstration only and requires attribution.\n\n**Stockout Risk Scoring:** Stockout risk is computed as a calibrated sigmoid proxy score measuring the likelihood that lead-time demand will exceed on-hand""")
+    st.subheader("Model Quality & Backtesting Metrics")
+    st.caption("Chronological holdout performance evaluated against a rolling 7-day moving average baseline across all SKUs.")
+    metrics_view = forecasts.metrics.copy()
+    metrics_view.columns = ["SKU", "Model MAE", "Baseline MAE", "Validation Days", "Residual Std"]
+    st.dataframe(metrics_view, hide_index=True, use_container_width=True, column_config={
+        "Model MAE": st.column_config.NumberColumn(format="%.2f"),
+        "Baseline MAE": st.column_config.NumberColumn(format="%.2f"),
+        "Residual Std": st.column_config.NumberColumn(format="%.2f")
+    })
+    st.markdown("### Multi-Horizon Autoregressive Backtest")
+    st.dataframe(forecasts.multiday_metrics, hide_index=True, use_container_width=True, column_config={
+        "multiday_mae": st.column_config.NumberColumn(format="%.2f")
+    })
+    st.markdown('<div class="note"><strong>Model Limits:</strong> The Random Forest regressor is trained on synthetic features. Backtesting uses chronological holdouts. Multi-horizon rollouts simulate multi-day dependencies. Performance on real retail data requires periodic re-training and drift monitoring.</div>', unsafe_allow_html=True)
+
+with t10:
+    st.subheader("Data Sources, Assumptions & Methodology")
+    st.markdown("""
+    ### 1. Overview
+    RescueFlow AI provides transparent decision support for food inventory management, replenishment optimization, and surplus rescue screening. All calculations operate on user-provided or demonstration synthetic data.
+
+    ### 2. Core Modules & Methodology
+    - **Demand Intelligence:** Random Forest regression incorporating calendar features, rolling lag features, weather covariates, and promotion flags.
+    - **Replenishment Engine:** Ranks reorder urgency based on expected avoidable shortage margin per dollar, constrained by strict capital budgets, supplier pack sizes, and minimum order quantities (MOQ).
+    - **Budget Frontier Analysis:** Evaluates multi-budget sensitivity and risk-coverage trade-offs, computing lead-time demand coverage and verifying monotonic behavior.
+    - **Stockout Risk Scoring:** Heuristic probabilistic scoring estimating stockout likelihood prior to lead-time replenishment delivery.
+    - **Food Rescue Screening:** Conservative inventory screening identifying surplus stock exceeding expected demand and safety buffers before shelf-life expiration.
+
+    ### 3. Model & Data Limits
+    - **Synthetic Data:** Demonstration data is entirely synthetic and must not be used for live commercial procurement or food safety decisions without empirical validation.
+    - **Uncertainty Intervals:** Empirical quantile residual bands are heuristic approximations of forecast variance.
+    - **Carbon & Emissions Proxies:** Illustrative emission factors are non-audited estimates.
+    """)
